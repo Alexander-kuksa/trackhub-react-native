@@ -1,5 +1,13 @@
 # Validation — Daively React Native wrapper
 
+## Release 0.1.4 — 18 December 2026
+
+43 package tests, TypeScript and Android/iOS Codegen passed on RN 0.85.3.
+The Android bridge compiled with the published Android 3.0.10 JitPack artifact.
+The Swift bridge typechecked with the 3.1.5 SDK. The native suites ran with
+synthetic events. Verify real checkout, consent changes, deep links and billing
+webhooks in your own host app before enabling any new advertising goals.
+
 ## Release 0.1.3 — 17 September 2026
 
 GitHub release/tag 0.1.3 is published. The same archive was published to npm on

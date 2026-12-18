@@ -1,3 +1,5 @@
+import {eventPayload, orderPayload} from './funnel';
+import type {FunnelContext, OrderContext} from './types';
 import type {
   Attribution, CallbackFailure, EventOptions, GoogleAdsConsent, LinkingSubscription, OpenAiAdsConsent, PiplConsent,
   SalesPlacement, StartOptions, Subscription, TrackHubConfig, TrackHubEvents, TrackingAuthorizationStatus,
@@ -52,6 +54,8 @@ export function createTrackHub(getNative: () => NativePort | null, linking: Link
   let activeLinking: LinkingSubscription | undefined;
   let initialURLAttempted = false;
   let manualLinkingOwner = false;
+  let pending = 0;
+  let ready = false;
   function assertMeasuring(): void {
     if (erased) throw Object.assign(new Error('TrackHub: measurement is stopped after an erasure request.'), {code: 'E_TRACKHUB_ERASED'});
   }
@@ -62,7 +66,16 @@ export function createTrackHub(getNative: () => NativePort | null, linking: Link
   }
   async function invoke<T = void>(operation: string, payload: unknown = {}): Promise<T> {
     if (operation !== 'gdprForgetMe' && operation !== 'getVersions') assertMeasuring();
-    return JSON.parse(await native().invoke(operation, encode(payload))) as T;
+    const serialized = encode(payload);
+    // Never gate the operation that resolves readiness, cold URLs, diagnostics
+    // or privacy stop. Snapshot caller data before waiting for the shared start.
+    if (startup && !ready && !['start','handleDeepLink','gdprForgetMe','getVersions'].includes(operation)) {
+      if (pending >= 128) throw Object.assign(new Error('TrackHub: startup queue full'), {code:'E_TRACKHUB_QUEUE_FULL'});
+      pending++;
+      try { await startup.promise; } finally { pending--; }
+      assertMeasuring();
+    }
+    return JSON.parse(await native().invoke(operation, serialized)) as T;
   }
   async function lookup<T>(operation: string, timeoutMs = 15000): Promise<T> {
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 120000) {
@@ -101,7 +114,7 @@ export function createTrackHub(getNative: () => NativePort | null, linking: Link
   }
   async function sales(event: string, placement: SalesPlacement | null, options: EventOptions = {}) {
     if (placement !== null && !placements.has(placement)) throw new TypeError('TrackHub: invalid placement');
-    await invoke('trackSalesEvent', {...options, event, placement});
+    await invoke('trackSalesEvent', {...eventPayload(options, placement), event, placement});
   }
   async function handleDeepLink(url: string): Promise<boolean> {
     requireString(url, 'deep link', 16384);
@@ -219,12 +232,33 @@ export function createTrackHub(getNative: () => NativePort | null, linking: Link
         try { await invoke('start', snapshot); }
         catch (error) { links?.remove(); throw error; }
       });
-      startup = {signature, promise};
-      return promise;
+      const guarded = promise.then(() => {
+        assertMeasuring();
+        ready = true;
+      }).catch(error => {
+        startup = undefined;
+        manualLinkingOwner = false;
+        throw error;
+      });
+      startup = {signature, promise: guarded};
+      return guarded;
     },
     async trackEvent(name: string, options: EventOptions = {}): Promise<void> {
       requireString(name, 'event name', 128);
-      await invoke('trackEvent', {...options, name});
+      if (name.trim() === 'th_order_context') throw new TypeError('TrackHub: reserved event');
+      await invoke('trackEvent', {...eventPayload(options), name});
+    },
+    /** Custom event names and arbitrary placements, including canonical sales events. */
+    async trackFunnelEvent(name: string, context: FunnelContext, options: Omit<EventOptions,'context'> = {}): Promise<void> {
+      if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name) || name === 'th_order_context') {
+        throw new TypeError('TrackHub: invalid funnel event');
+      }
+      const payload = eventPayload({...options,context});
+      const f = payload.partnerParams?.th_funnel as FunnelContext | undefined;
+      if (['pw_shown','purchase_cta_tapped'].includes(name) && !f?.placement) {
+        throw new TypeError('TrackHub: placement required');
+      }
+      await invoke('trackEvent', {...payload,name});
     },
     trackOnboardingShown: (options?: EventOptions) => sales('ob_shown', null, options),
     trackPaywallShown: (placement: SalesPlacement, options?: EventOptions) => sales('pw_shown', placement, options),
@@ -234,9 +268,12 @@ export function createTrackHub(getNative: () => NativePort | null, linking: Link
       if (userId !== null) requireString(userId, 'external identity', 256);
       await invoke('setExternalIdentity', {provider, userId});
     },
-    async trackPurchaseObserved(transactionId: string, productId?: string): Promise<void> {
-      requireString(transactionId, 'transaction ID');
+    async trackPurchaseObserved(transactionId: string, productId?: string, context?: OrderContext): Promise<void> {
+      requireString(transactionId, 'transaction ID', 256);
+      if (productId !== undefined) requireString(productId, 'product ID', 256);
+      const extra = context && orderPayload(transactionId, productId, context);
       await invoke('trackPurchaseObserved', {transactionId, productId});
+      if (extra) await invoke('trackEvent', extra);
     },
     handleDeepLink,
     async handleAdAttributionReengagement(url: string): Promise<string | null> {

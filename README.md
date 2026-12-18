@@ -1,6 +1,6 @@
 # Daively for React Native
 
-Version **0.1.3** requires exactly **iOS 3.1.4** and **Android 3.0.9**.
+Version **0.1.4** requires exactly **iOS 3.1.5** and **Android 3.0.10**.
 The TypeScript API uses a Codegen TurboModule. Native SDKs own installation
 identity, signatures, session lifecycle, durable queues, consent, retries,
 Play Install Referrer, Apple attribution and erasure. No billing SDK is imported.
@@ -14,38 +14,60 @@ React Native 0.85.3 is the exact supported 0.85 patch; other 0.85 patches,
 in the peer range. Keep React compatible with your RN release (19.2.3 in the
 0.85.3 template). Legacy Architecture is unsupported.
 
-Version 0.1.3 includes Android first-install ordering, durable late Firebase
-identity updates, and payload/storage bounds from native SDK 3.0.9. The wrapper
-also bounds JSON data and offers optional callback error containment on both
-platforms. The exact iOS SDK dependency remains 3.1.4.
+## Installation
 
-## Install
-
-Install the exact public npm package
-[@daively/react-native 0.1.3](https://www.npmjs.com/package/@daively/react-native/v/0.1.3).
-Anonymous registry installation was verified on 18 September 2026; `latest` is 0.1.3.
+Remove the old package with `npm uninstall @trackhub/react-native` if installed.
+Use the release archive or, when your npm registry lists 0.1.4, the package name.
+Run only one of these commands, then rebuild both native targets.
 
 ```sh
-npm install --save-exact @daively/react-native@0.1.3
+npm install --save-exact https://github.com/Alexander-kuksa/trackhub-react-native/releases/download/0.1.4/daively-react-native-0.1.4.tgz
+# Registry alternative
+npm install --save-exact @daively/react-native@0.1.4
 ```
 
-The byte-identical archive is also available on
-[GitHub Releases](https://github.com/Alexander-kuksa/trackhub-react-native/releases/tag/0.1.3):
+The backend must support funnel schema v1. Android no longer collects App Set ID
+and requires an explicit user grant and owner enablement for GAID.
 
-```sh
-npm install --save-exact https://github.com/Alexander-kuksa/trackhub-react-native/releases/download/0.1.3/daively-react-native-0.1.3.tgz
+## Product-specific events
+
+Call start once on launch. During startup up to 128 operations wait for the
+same initialization promise. A rejection reaches the original callers. Retry
+start explicitly and replay needed events with the same deduplication IDs.
+The initial deep link and privacy stop bypass the queue. The queue lives in
+memory until native startup. Never block a purchase or entitlement on analytics.
+
+```ts
+import Daively from '@daively/react-native';
+import type {OrderContext} from '@daively/react-native';
+
+// Use a fresh non-personal attempt ID per checkout and retain it through pending.
+const context: OrderContext = {
+  feature: 'video', placement: 'editor_export', funnel: 'web_demo',
+  acquisition: 'web', variant: 'B', attempt: checkoutAttemptId,
+  sku: videoProductId, paywall: 'export_2', offer: 'weekly'
+};
+await Daively.trackFunnelEvent('pw_shown', context, {deduplicationId: showId});
+await Daively.trackFunnelEvent('purchase_cta_tapped', context, {deduplicationId: tapId});
+await Daively.trackFunnelEvent('checkout_result', {...context, outcome: 'pending'});
+// Only after provider verification, using an order ID, never a purchase token.
+await Daively.trackPurchaseObserved(storeOrderId, videoProductId, context);
+await Daively.trackFunnelEvent('generation_complete', {...context, step: 'first_result'});
 ```
+
+For a second feature create another attempt and independently check store
+access. Acquisition is an app label, separate from the matched web click.
+Do not include personal data, tokens, raw URLs or prompts. Labels are 1–64 ASCII
+letters, digits and `_.:-`, starting with a letter or digit. SKU and order allow
+256 characters. Funnel metadata is internal, unlike callbackParams. Keep
+the legacy placement enum for standard helpers. Use trackFunnelEvent for a
+custom placement. For failure, cancellation, pending or restore send a result
+event only. Do not fabricate an order or a price. Order context is complementary
+to billing and does not grant access or create a conversion.
 
 ### Upgrade from the earlier package
 
-Remove the old package first so React Native cannot autolink two copies of the
-same native module, then install the new name and update all JS/TS imports:
-
-```sh
-npm uninstall @trackhub/react-native
-npm install --save-exact @daively/react-native@0.1.3
-```
-
+Follow the installation steps above to avoid duplicate native modules.
 Use `import Daively from '@daively/react-native'`. The default import name is
 your choice; the methods are unchanged. Reinstall iOS Pods and rebuild both
 native apps; a Metro reload or OTA JavaScript update is not sufficient.
@@ -53,17 +75,17 @@ Daively is the product name. Existing repository URLs, native `TrackHub` symbols
 the `TrackHubReactNative` pod and Codegen module names remain stable for compatibility.
 
 For local artifact validation, install the supplied tarball with
-`npm install /path/to/daively-react-native-0.1.3.tgz`. Registry and archive installs
+`npm install /path/to/daively-react-native-0.1.4.tgz`. Registry and archive installs
 use the same `@daively/react-native` import shown below. Commit your package
 manager lockfile. The wrapper archive does not bundle the native SDK binaries:
-a clean application build must also resolve exactly iOS **3.1.4** and Android
-**3.0.9** from the native dependency sources below. A host-app canary must
+a clean application build must also resolve exactly iOS **3.1.5** and Android
+**3.0.10** from the native dependency sources below. A host-app canary must
 verify signed delivery and the running server's destination/consent behavior
 before enabling live OpenAI delivery; a wrapper build alone does not prove it.
 
 Android: add `maven { url "https://jitpack.io" }` to your dependency repositories
 and set the application's minimum SDK to 26. The package pins
-`com.github.Alexander-kuksa:trackhub-android:3.0.9` and autolinks its module.
+`com.github.Alexander-kuksa:trackhub-android:3.0.10` and autolinks its module.
 Keep the toolchain from your exact React Native template. React Native 0.85.3
 uses Gradle 9.3.1, AGP 8.12.0, Kotlin 2.1.20 and compile SDK 36; no AGP 9
 opt-outs are needed. For React Native 0.87, retain that template's AGP 9
@@ -85,18 +107,18 @@ Avoid also embedding a different copy/version of the native Daively SDK.
 Firebase can coexist; use the same billing identity provider and avoid double
 reporting product events if importing them from Firebase.
 
-## Upgrade from 0.1.2
+## Upgrade from 0.1.2 or 0.1.3
 
-Install 0.1.3, commit the updated package-manager lockfile, reinstall iOS Pods
+Install 0.1.4, commit the updated package-manager lockfile, reinstall iOS Pods
 if you build iOS, and rebuild the native application. Android now resolves
-`com.github.Alexander-kuksa:trackhub-android:3.0.9` directly; remove any test-only
-Gradle override that forces 3.0.8. A Metro reload or OTA JavaScript update cannot
+`com.github.Alexander-kuksa:trackhub-android:3.0.10` directly; remove any test-only
+Gradle override that forces an earlier version. A Metro reload or OTA JavaScript update cannot
 replace the native SDK. Existing JS calls and native module names remain compatible.
 
 Firebase does not automatically supply its app-instance ID to this wrapper.
 Pass it in `firebaseAppInstanceId` at startup or call
 `await Daively.updateFirebaseAppInstanceId(appInstanceId)` when it becomes available.
-Android 3.0.9 persists the supplied ID and sends the late update after the install.
+Android 3.0.10 persists the supplied ID and sends the late update after the install.
 
 ## Payload and callback safety
 
@@ -237,7 +259,7 @@ a working in-app link. Native OpenAI measurement is click-through, not a
 view-through or probabilistic matching mechanism.
 
 `onDeferredDeepLink` and `resolveDeferredDeepLink()` return an opaque configured
-path or null. iOS 3.1.4 returns null for deferred resolution; it does not perform
+path or null. iOS 3.1.5 returns null for deferred resolution; it does not perform
 probabilistic App Store matching. Android uses the install-referrer capability.
 The host validates the path against its navigation routes before
 opening it. Daively does not automatically navigate or open arbitrary URLs.

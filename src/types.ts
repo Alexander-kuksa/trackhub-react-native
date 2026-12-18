@@ -19,7 +19,25 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | {[key: 
 export type EventParameters = Record<string, JsonValue>;
 export type SalesPlacement = 'onboarding_placement' | 'inapp_placement' | 'special_placement'
   | 'settings_placement' | 'on_launch_placement' | 'quick_action_placement' | 'transaction_abandonment_placement';
+/** Stable, non-personal labels. Keep the acquisition route and the offer
+ * shown in the app independent. Reuse one attempt per checkout, not per user. */
+export interface FunnelContext {
+  feature?: string;
+  placement?: string;
+  funnel?: string;
+  step?: string;
+  acquisition?: string;
+  variant?: string;
+  paywall?: string;
+  sku?: string;
+  plan?: string;
+  offer?: string;
+  attempt?: string;
+  outcome?: 'pending' | 'cancelled' | 'failed' | 'success' | 'restored';
+}
+export type OrderContext = FunnelContext & {attempt: string};
 export interface EventOptions {
+  context?: FunnelContext;
   callbackParams?: EventParameters;
   partnerParams?: EventParameters;
   deduplicationId?: string;
