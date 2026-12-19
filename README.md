@@ -123,14 +123,21 @@ handler or recover fatal native process failures.
 
 ## Consent and startup
 
+Keep identifier collection disabled on older Android builds that can read
+App Set ID when the advertising ID is unavailable. [Google Play](https://support.google.com/googleplay/android-developer/answer/10144311)
+prohibits App Set ID for ad measurement and personalization. On iOS, follow
+[Apple's guidance](https://developer.apple.com/support/user-privacy-and-data-use/)
+on ATT and IDFV. Never substitute another identifier for an unavailable
+advertising ID to continue tracking.
+
 The host owns the consent UI. This guide covers the 0.1.3 integration
 and notes startup changes in 0.1.4. On Android 3.0.9, an enabled owner
 switch can allow identifier collection regardless of the saved Google
 choice. Leave collection disabled if permission is missing. Android 3.0.10
 adds an explicit user-data grant requirement for GAID and removes App Set ID.
 
-Track Google ad user data (`adUserData`)
-and personalization (`adPersonalization`) independently. Use `granted` only for an affirmative choice for that purpose,
+Track Google ad user data (`adUserData`) and personalization
+(`adPersonalization`) independently. Use `granted` only for an affirmative choice,
 `denied` for refusal or withdrawal and `unknown` when no choice is recorded.
 Neither ATT, a country code nor access to an identifier establishes permission.
 See [Google's consent policy](https://www.google.com/about/company/user-consent-policy/)
@@ -230,6 +237,7 @@ const attribution = Daively.onAttributionChanged(value => {
 
 await Daively.start({
   sdkKey: APP_TRACKHUB_SDK_KEY,
+  android: {collectAdvertisingId: false},
   googleAdsConsent: savedGoogleConsent,
   openAiAdsConsent: savedOpenAiConsent,
   piplConsent: savedPiplConsent,
@@ -270,7 +278,7 @@ Do not gate rendering or navigation on attribution/SDK network results. The
 initial-link preparation wait is bounded to 1000 ms by default (1–5000 ms);
 failure/timeout reports `onLinkError` and proceeds with SDK startup. Late links
 are still forwarded, but they are **not guaranteed to enrich the original
-first-install request**. A real paid-click cold-start test is a release gate.
+first-install request**. Use a test link for cold-start checks.
 
 Concurrent/repeated `start` calls with the same configuration share one native
 initialization. A changed configuration or linking owner is rejected; use the
@@ -288,20 +296,24 @@ comes from the configured Apphud/RevenueCat/S2S/store source.
 
 ## Google Ads and ChatGPT Ads links
 
-Forward URLs exactly as received. Do not decode, lowercase, trim or rebuild
-`oppref`. Configure Android intent filters and iOS URL schemes/Universal Links
-in the host app and wire React Native's native Linking handlers.
+Validate the scheme, host, route and expected parameters before forwarding a
+campaign link. Keep personal details and secrets out of URLs, event parameters
+and logs. If a URL fails these checks, skip measurement. Preserve the original
+value of an allowed click reference. Use manual linking when app-side review
+is required before forwarding. The app supplies `mayMeasureLink` for these checks. Configure platform link handlers in the host.
 
 ```ts
-// Recommended default: start(config) already owns initial + warm Linking.
+// Use automatic Linking only if all incoming URLs are safe and permitted.
 // Do NOT add another startLinking() call in a React useEffect.
 
 // Alternative when navigation already owns Linking:
 // Obtain the original initial URL in your app bootstrap/navigation entry point.
-if (originalInitialUrl) await Daively.handleDeepLink(originalInitialUrl);
+if (originalInitialUrl && mayMeasureLink(originalInitialUrl)) {
+  await Daively.handleDeepLink(originalInitialUrl);
+}
 await Daively.start(config, {linking: 'manual'});
 // In that same navigation owner's warm URL callback, forward each URL once:
-await Daively.handleDeepLink(originalWarmUrl);
+if (mayMeasureLink(originalWarmUrl)) await Daively.handleDeepLink(originalWarmUrl);
 ```
 
 Automatic and manual forwarding are alternative ownership choices. Do not have
@@ -311,9 +323,9 @@ The automatic listener lives for the app bootstrap, not a screen lifetime;
 existing subscription. Removing/recreating it does not replay the initial URL.
 New warm URL events supersede a slower initial-URL lookup, including after timeout.
 
-Forward the raw native URL in AppDelegate/MainActivity **before native SDK
-initialization** if capture must be guaranteed before the JS runtime starts,
-and use a single manual owner rather than forwarding it again in JS. Configure
+For pre-JavaScript capture, check permission and validate the campaign URL
+in AppDelegate or MainActivity before passing it to the native SDK.
+Use one manual owner to avoid duplicate forwarding. Configure
 the host's native URL handlers; the npm package cannot configure your schemes,
 Associated Domains, intent filters or ad destinations. Android Play Install Referrer is captured by the native SDK
 independently of JavaScript Linking. Use the Daively measurement URL as the ad
@@ -426,8 +438,10 @@ turn it into a native Download. OpenAI maps native first-open to `app_installed`
 and clicked openings to `app_opened`; Apphud-confirmed trial/subscription/purchase
 mappings are server-side. A purchase CTA is never financial truth.
 
-Before launch, test a **real ad click → correct store/app → first launch →
-signed SDK delivery → provider outbox → Ads reporting**, not only a mock URL.
+Before launch, validate the store route, first launch and signed event delivery
+with a test link and an isolated destination. After launch, review reporting
+from naturally occurring traffic. Never click live ads or manufacture production
+events for verification.
 Also test ordinary no-link launch, timeout/late referrer, duplicate initial and
 warm URL delivery, process restart, unknown/denied consent and erasure. Verify
 Apphud identity before the first billing webhook; do not synthesize a purchase
