@@ -19,11 +19,13 @@ identity updates, and payload/storage bounds from native SDK 3.0.9. The wrapper
 also bounds JSON data and offers optional callback error containment on both
 platforms. The exact iOS SDK dependency remains 3.1.4.
 
+Read [consent and startup](#consent-and-startup) before initializing the SDK.
+
 ## Install
 
 Install the exact public npm package
 [@daively/react-native 0.1.3](https://www.npmjs.com/package/@daively/react-native/v/0.1.3).
-Anonymous registry installation was verified on 18 September 2026; `latest` is 0.1.3.
+Anonymous registry installation of 0.1.3 was verified on 18 September 2026.
 
 ```sh
 npm install --save-exact @daively/react-native@0.1.3
@@ -119,10 +121,98 @@ Only the error code and event name reach this diagnostic handler. Set the handle
 to `null` to restore normal propagation. This does not install a global crash
 handler or recover fatal native process failures.
 
+## Consent and startup
+
+The host owns the consent UI. This guide covers the 0.1.3 integration
+and notes startup changes in 0.1.4. On Android 3.0.9, an enabled owner
+switch can allow identifier collection regardless of the saved Google
+choice. Leave collection disabled if permission is missing. Android 3.0.10
+adds an explicit user-data grant requirement for GAID and removes App Set ID.
+
+Track Google ad user data (`adUserData`)
+and personalization (`adPersonalization`) independently. Use `granted` only for an affirmative choice for that purpose,
+`denied` for refusal or withdrawal and `unknown` when no choice is recorded.
+Neither ATT, a country code nor access to an identifier establishes permission.
+See [Google's consent policy](https://www.google.com/about/company/user-consent-policy/)
+and [Firebase consent mode](https://developers.google.com/tag-platform/security/guides/app-consent).
+If the app uses Firebase, update its consent settings separately.
+
+**Missing choices can allow sharing.** The December 2026 server release defaults missing
+Google fields to denied for confirmed EEA, UK and Swiss traffic unless overridden.
+For other or unknown locations a missing field can resolve to granted. An explicit
+denial remains a denial in metadata, but the identifiers actually sent depend on
+the destination and server filters. Verify both in an isolated integration test.
+If permission is required, postpone the affected processing until it is available.
+Defer startup if the processing cannot be isolated. Check automatic URL handling,
+initial events and optional on-device measurement before enabling them.
+
+### Withdrawal and erasure
+
+`start` copies its configuration before the asynchronous launch URL lookup.
+In 0.1.3 an update sent during that wait can reach native code before the
+original snapshot. In 0.1.4 the update can wait behind startup in a bounded
+in-memory queue. Startup failure, queue overflow or process exit can prevent
+a pending update from taking effect. Neither version guarantees that a
+withdrawal during startup will precede the first native request.
+
+1. Save the latest full decision and its revision in the app first. Immediately stop
+   affected app operations, including calls from screen and link handlers.
+2. Pass the saved choices on launch. Re-read them after startup and apply changes
+   with `updateGoogleAdsConsent`. Serialize updates and check the revision again
+   after each asynchronous call. Handle rejection, including `E_TRACKHUB_QUEUE_FULL` in 0.1.4.
+   Keep the latest decision for the next launch. An update cannot recall earlier sends.
+3. Check other SDKs, queued work and server-side events separately. Withdrawing
+   permission and requesting deletion are separate user actions.
+
+Example for a person who withdrew **both** choices. Run this in the app's
+serialized update handler after saving the withdrawal. Keep any known regional
+signal. If the request rejects, retain the saved refusal for recovery.
+
+```ts
+await Daively.updateGoogleAdsConsent({
+  ...savedGoogleConsent,
+  adUserData: 'denied',
+  adPersonalization: 'denied',
+});
+```
+
+Before erasure, persist a pending flag in the app, invalidate outstanding work and
+clear app-owned caches. Detach app listeners independently so a cleanup error cannot
+skip the deletion request. In both versions the wrapper also removes its automatic URL
+listener before calling the native deletion method. A thrown `remove()` can prevent
+that call. If the request rejects, keep the block in place and reconcile via the
+app's authenticated deletion process. Do not mark the request complete on rejection
+or on local dispatch alone.
+
+For callbacks, promises and storage writes, check the pending flag and a generation
+captured before the operation. Discard results from an older generation, including
+after confirmation. A timeout or listener removal cannot cancel every in-flight
+response. Check app and SDK storage again after relaunch. If the app cannot verify
+deletion, keep measurement stopped and surface the pending request for follow-up.
+
+### Startup failure and Android first install
+
+Keep one application-level owner. In 0.1.3, a rejected start promise can
+be reused on retry. Version 0.1.4 clears the failed JavaScript startup
+state, but a failed start can still leave partially initialized native state.
+Correct the cause and check the latest choice before a bounded retry. An in-process retry may not recover. If it fails, defer recovery to a clean
+launch. Never replay events whose permission or delivery status is uncertain.
+
+Register `onDeferredDeepLink` before startup. On Android, also call
+`resolveDeferredDeepLink()` after startup and send both results through one
+allowlisted, idempotent navigation handler. Handle null, timeout, a late result
+and duplicates. The initial URL lookup and Play Install Referrer are independent.
+A first launch can miss the deferred path. Provide a normal entry screen and keep
+navigation available. iOS 3.1.4 and 3.1.5 return null for deferred resolution.
+
 ## Start and events
 
-Register callbacks before start. SDK Key is app-specific; never log it.
-Use actual CMP results in place of these `unknown` examples.
+Register callbacks before start. Keep the app-specific SDK key out of logs.
+This example assumes the app has already checked whether startup and the
+enabled features are permitted. Supply full, current CMP snapshots. The
+`saved*Consent` values, `allowGoogleOdm` and `privacyState` helpers come from
+the host app. Reconciliation must apply the latest complete choices and
+prevent further measurement if the result is uncertain.
 
 ```ts
 import Daively from '@daively/react-native';
@@ -132,19 +222,21 @@ const failures = Daively.onDeliveryFailure(failure => {
   // restart the app; do not spin in a start() retry loop.
   showIntegrationError(failure.type);
 });
+// App-owned guard rejects results from a previous privacy state.
+const launchGeneration = privacyState.generation;
 const attribution = Daively.onAttributionChanged(value => {
-  updateAcquisitionUI(value.network);
+  if (privacyState.isCurrentAndAllowed(launchGeneration)) updateAcquisitionUI(value.network);
 });
 
 await Daively.start({
   sdkKey: APP_TRACKHUB_SDK_KEY,
-  googleAdsConsent: {adUserData: 'unknown', adPersonalization: 'unknown'},
-  // Separate destination-specific CMP/policy result. Unknown blocks OpenAI delivery.
-  openAiAdsConsent: {measurement: 'unknown', userData: 'unknown', personalization: 'unknown'},
+  googleAdsConsent: savedGoogleConsent,
+  openAiAdsConsent: savedOpenAiConsent,
+  piplConsent: savedPiplConsent,
   // Optional: environment: {testLabToken: TRACKHUB_TEST_LAB_TOKEN},
   ios: {
     appleAttributionMode: 'active', // passive when another MMP owns Apple CVs
-    googleOnDeviceMeasurement: true, // enable for Google-promoted iOS apps
+    googleOnDeviceMeasurement: allowGoogleOdm,
   },
 }, {
   // Default: capture initial URL before native start; retain one warm-link listener.
@@ -153,6 +245,9 @@ await Daively.start({
   onLinkError: error => reportIntegrationWarning(error.message), // redacted; never log URLs
 });
 
+// Reconcile decisions made while startup was waiting. These are host helpers.
+await privacyState.reconcileLatestChoices();
+privacyState.requireCurrentPermission();
 await Daively.setExternalIdentity('apphud', actualApphudUserId);
 await Daively.trackOnboardingShown({deduplicationId: 'onboarding-v1'});
 await Daively.trackPaywallShown('onboarding_placement');
@@ -276,19 +371,27 @@ navigation to one handler. An attribution/deferred lookup never blocks app start
 - `setExternalIdentity(provider, null)`: clears that billing provider's binding.
 
 ```ts
-const erasure = Daively.onErasureCompleted(confirmed => {
-  updateErasureStatus(confirmed);
-});
-await Daively.gdprForgetMe();
-// Local measurement stop/erasure request has been dispatched. The server may
-// confirm later after retry; no network wait is required to stop tracking.
+// Host helpers keep a durable pending record and stop app-owned measurement.
+privacyState.blockMeasurement();
+try {
+  await privacyState.markErasurePending();
+} catch {
+  // Local persistence failed. Keep measurement blocked and continue deletion.
+  privacyState.showPendingWarning();
+}
+// A previously installed confirmation listener can request reconciliation.
+// Failure to install or remove a listener must not gate this call.
+try {
+  await Daively.gdprForgetMe();
+} catch {
+  // Keep the pending state. Do not log user data or original errors.
+  privacyState.requestServerReconciliation();
+}
 ```
 
-Erasure removes the wrapper's active URL listener, cancels a pending bootstrap,
-rejects further measurement/link/start calls in this JS process and invokes the native durable
-privacy path even before start. It does not resume tracking on failures. Native
-erasure survives process death; JS callback subscriptions do not. Treat erasure
-confirmation events as process-local notifications, not durable receipts.
+Keep `onErasureCompleted` separate from the URL subscription. A listener
+can disappear on process exit. Reconcile outstanding requests after relaunch
+even when no callback arrived. See [withdrawal and erasure](#withdrawal-and-erasure).
 
 ## Platform setup for the developer and marketer
 

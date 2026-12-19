@@ -1,5 +1,22 @@
 # Validation — Daively React Native wrapper
 
+## Host integration checks for 0.1.3 and 0.1.4
+
+These scenarios require a host application and an isolated destination. They are
+acceptance criteria. The package test counts below do not establish the results.
+
+| Exercise | Inspect |
+|---|---|
+| Change a saved grant to a refusal while the initial URL lookup is pending. Repeat after process exit and, on 0.1.4, with a full queue. | The app persists the withdrawal, stops affected work and reapplies the current revision after recovery. Inspect the first request as well as later ones. |
+| Make the URL subscription's `remove()` throw during erasure. | Check whether native deletion was reached. The app must keep an unresolved request pending and provide a recovery path. |
+| Complete an old lookup, storage write and network response after deletion, then relaunch. | No old data reappears in the app UI or storage. Inspect native storage separately. |
+| Test both Google purposes independently in the EEA, outside it and with unresolved location. | Compare the recorded choice with the outbound consent fields and actual identifiers, including missing values and explicit refusals. |
+| Fail initial configuration and then correct it. | Verify recovery on a clean launch, one listener and one install. Do not assume a same-process retry succeeded. |
+| Install through a Play test link with delayed referrer and first-install acknowledgement. | Verify at most one allowed navigation and a usable fallback when the path is missing or late. |
+
+Keep redacted evidence of the actual result, including failures. Do not store
+raw URLs, keys or identifiers in the test report.
+
 ## Release 0.1.3 — 17 September 2026
 
 GitHub release/tag 0.1.3 is published. The same archive was published to npm on
