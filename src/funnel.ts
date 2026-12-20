@@ -15,7 +15,7 @@ function context(value: FunnelContext): EventParameters {
       throw new TypeError('TrackHub: invalid funnel label');
     }
   }
-  return {...safe, v: 1, wrapper: 'rn_0.1.4'};
+  return {...safe, v: 1, wrapper: 'rn_0.1.5'};
 }
 
 export function eventPayload(options: EventOptions, placement?: string | null) {

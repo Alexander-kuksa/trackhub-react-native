@@ -261,3 +261,48 @@ test('lookup timeout is validated and successful nullable results are preserved'
   assert.equal(await sdk.getAttribution(1000), null);
   assert.equal(await sdk.resolveDeferredDeepLink(1000), null);
 });
+
+const fbConfig = {sdkKey:'thcfg_v1_fixture', googleAdsConsent:{adUserData:'granted'}};
+const fbID = 'a'.repeat(32);
+test('Firebase provider never blocks startup, is not serialized and resolves once',async()=>{
+  const {sdk,calls} = fixture();
+  let finish;
+  const options = {getFirebaseAppInstanceId:()=>new Promise(r=>{finish=r})};
+  await Promise.all([sdk.start(fbConfig,options),sdk.start(fbConfig,options)]);
+  assert.deepEqual(calls,[{operation:'start',payload:fbConfig}]);
+  finish(fbID);
+  await tick();
+  assert.deepEqual(calls.slice(1),[{operation:'updateFirebaseAppInstanceId',payload:{value:fbID}}]);
+});
+for (const action of ['revoke','erase','override','pipl']) test('discard late Firebase ID on '+action,async()=>{
+  const {sdk,calls}=fixture();
+  let finish;
+  await sdk.start(fbConfig,{getFirebaseAppInstanceId:()=>new Promise(r=>{finish=r})});
+  if(action==='revoke') await sdk.updateGoogleAdsConsent({adUserData:'denied'});
+  if(action==='erase') await sdk.gdprForgetMe();
+  if(action==='override') await sdk.updateFirebaseAppInstanceId('b'.repeat(32));
+  if(action==='pipl') await sdk.updatePiplConsent({adsMeasurement:'denied'});
+  finish(fbID);
+  await tick();
+  assert.equal(calls.some(c=>c.payload.value===fbID),false);
+});
+test('Firebase provider waits for explicit permission and redacts failures',async()=>{
+  const {sdk,calls}=fixture();
+  let count=0,error;
+  await sdk.start({sdkKey:fbConfig.sdkKey},{getFirebaseAppInstanceId:async()=>{count++;throw new Error(fbID)},onFirebaseError:e=>{error=e}});
+  assert.equal(count,0);
+  await sdk.updateGoogleAdsConsent({adUserData:'granted'});
+  await tick();
+  assert.equal(count,1);
+  assert.ok(error && !error.message.includes(fbID));
+  assert.equal(calls.length,2);
+});
+test('startup revocation cancels lookup before native start resolves',async()=>{
+  const {sdk,calls}=fixture();
+  let count=0;
+  await Promise.all([sdk.start(fbConfig,{getFirebaseAppInstanceId:async()=>{count++;return fbID}}),
+    sdk.updateGoogleAdsConsent({adUserData:'denied'})]);
+  await tick();
+  assert.equal(count,0);
+  assert.equal(calls.length,2);
+});

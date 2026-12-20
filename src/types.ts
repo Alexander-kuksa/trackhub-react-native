@@ -63,6 +63,10 @@ export interface TrackHubConfig {
 }
 /** JavaScript bootstrap options; never sent to the native SDK or server. */
 export interface StartOptions {
+  /** Optional host provider. Invoked after start with a grant, never serialized. */
+  getFirebaseAppInstanceId?: () => Promise<string | null | undefined>;
+  /** Redacted lookup/update failure. Does not reject SDK startup. */
+  onFirebaseError?: (error: Error) => void;
   /** Automatic owns one app-lifetime Linking listener. Manual navigation owners opt out. */
   linking?: 'automatic' | 'manual';
   /** Maximum initial-link preparation time before starting measurement. Default 1000; 1–5000 ms. */

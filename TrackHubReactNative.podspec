@@ -17,6 +17,6 @@ Pod::Spec.new do |s|
   install_modules_dependencies(s)
   spm_dependency(s,
     url: 'https://github.com/Alexander-kuksa/trackhub-sdk.git',
-    requirement: {kind: 'exactVersion', version: '3.1.5'},
+    requirement: {kind: 'exactVersion', version: '3.1.6'},
     products: ['TrackHub', 'TrackHubGoogleODM'])
 end

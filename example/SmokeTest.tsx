@@ -15,8 +15,8 @@ export default function SmokeTest() {
     async function run() {
       const native = TurboModuleRegistry.getEnforcing<TestPort>('NativeTrackHub');
       const versions = await Daively.getVersions();
-      const expected = Platform.OS === 'ios' ? '3.1.5' : '3.0.10';
-      if (versions.native !== expected || versions.reactNative !== '0.1.4' || versions.platform !== Platform.OS) {
+      const expected = Platform.OS === 'ios' ? '3.1.6' : '3.0.10';
+      if (versions.native !== expected || versions.reactNative !== '0.1.5' || versions.platform !== Platform.OS) {
         throw new Error('Unexpected native versions');
       }
       const subscription = Daively.onDeferredDeepLink(() => {});

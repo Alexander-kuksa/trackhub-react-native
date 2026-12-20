@@ -1,6 +1,6 @@
 # Daively for React Native
 
-Version **0.1.4** requires exactly **iOS 3.1.5** and **Android 3.0.10**.
+Version **0.1.5** requires exactly **iOS 3.1.6** and **Android 3.0.10**.
 The TypeScript API uses a Codegen TurboModule. Native SDKs own installation
 identity, signatures, session lifecycle, durable queues, consent, retries,
 Play Install Referrer, Apple attribution and erasure. No billing SDK is imported.
@@ -17,13 +17,13 @@ in the peer range. Keep React compatible with your RN release (19.2.3 in the
 ## Installation
 
 Remove the old package with `npm uninstall @trackhub/react-native` if installed.
-Use the release archive or, when your npm registry lists 0.1.4, the package name.
+Use the release archive or, when your npm registry lists 0.1.5, the package name.
 Run only one of these commands, then rebuild both native targets.
 
 ```sh
-npm install --save-exact https://github.com/Alexander-kuksa/trackhub-react-native/releases/download/0.1.4/daively-react-native-0.1.4.tgz
+npm install --save-exact https://github.com/Alexander-kuksa/trackhub-react-native/releases/download/0.1.5/daively-react-native-0.1.5.tgz
 # Registry alternative
-npm install --save-exact @daively/react-native@0.1.4
+npm install --save-exact @daively/react-native@0.1.5
 ```
 
 The backend must support funnel schema v1. Android no longer collects App Set ID
@@ -31,11 +31,10 @@ and requires an explicit user grant and owner enablement for GAID.
 
 ## Product-specific events
 
-Call start once on launch. During startup up to 128 operations wait for the
-same initialization promise. A rejection reaches the original callers. Retry
-start explicitly and replay needed events with the same deduplication IDs.
-The initial deep link and privacy stop bypass the queue. The queue lives in
-memory until native startup. Never block a purchase or entitlement on analytics.
+Start once after checking the [saved privacy state](#consent-and-startup).
+Up to 128 pending calls share startup in memory. Calls can reject if the queue
+fills or startup fails. The initial URL and the privacy stop bypass that queue.
+Keep purchases and entitlements independent of analytics.
 
 ```ts
 import Daively from '@daively/react-native';
@@ -75,10 +74,10 @@ Daively is the product name. Existing repository URLs, native `TrackHub` symbols
 the `TrackHubReactNative` pod and Codegen module names remain stable for compatibility.
 
 For local artifact validation, install the supplied tarball with
-`npm install /path/to/daively-react-native-0.1.4.tgz`. Registry and archive installs
+`npm install /path/to/daively-react-native-0.1.5.tgz`. Registry and archive installs
 use the same `@daively/react-native` import shown below. Commit your package
 manager lockfile. The wrapper archive does not bundle the native SDK binaries:
-a clean application build must also resolve exactly iOS **3.1.5** and Android
+a clean application build must also resolve exactly iOS **3.1.6** and Android
 **3.0.10** from the native dependency sources below. A host-app canary must
 verify signed delivery and the running server's destination/consent behavior
 before enabling live OpenAI delivery; a wrapper build alone does not prove it.
@@ -109,7 +108,7 @@ reporting product events if importing them from Firebase.
 
 ## Upgrade from 0.1.2 or 0.1.3
 
-Install 0.1.4, commit the updated package-manager lockfile, reinstall iOS Pods
+Install 0.1.5, commit the updated package-manager lockfile, reinstall iOS Pods
 if you build iOS, and rebuild the native application. Android now resolves
 `com.github.Alexander-kuksa:trackhub-android:3.0.10` directly; remove any test-only
 Gradle override that forces an earlier version. A Metro reload or OTA JavaScript update cannot
@@ -118,6 +117,23 @@ replace the native SDK. Existing JS calls and native module names remain compati
 Firebase does not automatically supply its app-instance ID to this wrapper.
 Pass it in `firebaseAppInstanceId` at startup or call
 `await Daively.updateFirebaseAppInstanceId(appInstanceId)` when it becomes available.
+
+For an asynchronous lookup, pass a provider in the second argument to `start`.
+Use the host app's Firebase Analytics integration after collecting permission.
+
+```ts
+await Daively.start(config, {
+  getFirebaseAppInstanceId: async () => analytics.getAppInstanceId(),
+  onFirebaseError: () => reportMetric('firebase_id_unavailable'),
+});
+```
+
+The provider runs after startup with an explicit ad user data grant and any
+configured PIPL grants. A later consent update can trigger it. Startup never
+waits for Firebase. A manual ID takes precedence. An erasure request or a
+consent change invalidates an outstanding lookup. No Firebase dependency is
+bundled. Use the Analytics app instance ID, distinct from Firebase Installations
+and push identifiers. Report each subscription's original order separately.
 Android 3.0.10 persists the supplied ID and sends the late update after the install.
 
 ## Payload and callback safety
@@ -141,10 +157,95 @@ Only the error code and event name reach this diagnostic handler. Set the handle
 to `null` to restore normal propagation. This does not install a global crash
 handler or recover fatal native process failures.
 
+## Consent and startup
+
+Keep identifier collection disabled on older Android builds that can read
+App Set ID when the advertising ID is unavailable. [Google Play](https://support.google.com/googleplay/android-developer/answer/10144311)
+prohibits App Set ID for ad measurement and personalization. On iOS, follow
+[Apple's guidance](https://developer.apple.com/support/user-privacy-and-data-use/)
+on ATT and IDFV. Never substitute another identifier for an unavailable
+advertising ID to continue tracking.
+
+The host owns the consent UI. Track Google ad user data (`adUserData`) and personalization
+(`adPersonalization`) independently. Use `granted` only for an affirmative choice,
+`denied` for refusal or withdrawal and `unknown` when no choice is recorded.
+Neither ATT, a country code nor access to an identifier establishes permission.
+See [Google's consent policy](https://www.google.com/about/company/user-consent-policy/)
+and [Firebase consent mode](https://developers.google.com/tag-platform/security/guides/app-consent).
+If the app uses Firebase, update its consent settings separately.
+
+**Missing choices can allow sharing.** The December 2026 server release defaults missing
+Google fields to denied for confirmed EEA, UK and Swiss traffic unless overridden.
+For other or unknown locations a missing field can resolve to granted. An explicit
+denial remains a denial in metadata, but the identifiers actually sent depend on
+the destination and server filters. Verify both in an isolated integration test.
+If permission is required, postpone the affected processing until it is available.
+Defer startup if the processing cannot be isolated. Check automatic URL handling,
+initial events and optional on-device measurement before enabling them.
+
+### Withdrawal and erasure
+
+In 0.1.5, `start` copies its configuration before the asynchronous launch URL lookup.
+A change during startup can wait behind the original configuration. The in-memory
+queue can fill, startup can fail and a process exit can discard a pending update.
+
+1. Save the latest full decision and its revision in the app first. Immediately stop
+   affected app operations, including calls from screen and link handlers.
+2. Pass the saved choices on launch. Re-read them after startup and apply changes
+   with `updateGoogleAdsConsent`. Serialize updates and check the revision again
+   after each asynchronous call. Handle rejection, including `E_TRACKHUB_QUEUE_FULL`.
+   Keep the latest decision for the next launch. An update cannot recall earlier sends.
+3. Check other SDKs, queued work and server-side events separately. Withdrawing
+   permission and requesting deletion are separate user actions.
+
+Example for a person who withdrew **both** choices. Run this in the app's
+serialized update handler after saving the withdrawal. Keep any known regional
+signal. If the request rejects, retain the saved refusal for recovery.
+
+```ts
+await Daively.updateGoogleAdsConsent({
+  ...savedGoogleConsent,
+  adUserData: 'denied',
+  adPersonalization: 'denied',
+});
+```
+
+Before erasure, persist a pending flag in the app, invalidate outstanding work and
+clear app-owned caches. Detach app listeners independently so a cleanup error cannot
+skip the deletion request. In 0.1.5 the wrapper also removes its automatic URL
+listener before calling the native deletion method. A thrown `remove()` can prevent
+that call. If the request rejects, keep the block in place and reconcile via the
+app's authenticated deletion process. Do not mark the request complete on rejection
+or on local dispatch alone.
+
+For callbacks, promises and storage writes, check the pending flag and a generation
+captured before the operation. Discard results from an older generation, including
+after confirmation. A timeout or listener removal cannot cancel every in-flight
+response. Check app and SDK storage again after relaunch. If the app cannot verify
+deletion, keep measurement stopped and surface the pending request for follow-up.
+
+### Startup failure and Android first install
+
+Keep one application-level owner. A failed start can leave partially initialized
+native state.
+Correct the cause and check the latest choice before a bounded retry. An in-process retry may not recover. If it fails, defer recovery to a clean
+launch. Never replay events whose permission or delivery status is uncertain.
+
+Register `onDeferredDeepLink` before startup. On Android, also call
+`resolveDeferredDeepLink()` after startup and send both results through one
+allowlisted, idempotent navigation handler. Handle null, timeout, a late result
+and duplicates. The initial URL lookup and Play Install Referrer are independent.
+A first launch can miss the deferred path. Provide a normal entry screen and keep
+navigation available. iOS 3.1.6 returns null for deferred resolution.
+
 ## Start and events
 
-Register callbacks before start. SDK Key is app-specific; never log it.
-Use actual CMP results in place of these `unknown` examples.
+Register callbacks before start. Keep the app-specific SDK key out of logs.
+This example assumes the app has already checked whether startup and the
+enabled features are permitted. Supply full, current CMP snapshots. The
+`saved*Consent` values, `allowGoogleOdm` and `privacyState` helpers come from
+the host app. Reconciliation must apply the latest complete choices and
+prevent further measurement if the result is uncertain.
 
 ```ts
 import Daively from '@daively/react-native';
@@ -154,19 +255,22 @@ const failures = Daively.onDeliveryFailure(failure => {
   // restart the app; do not spin in a start() retry loop.
   showIntegrationError(failure.type);
 });
+// App-owned guard rejects results from a previous privacy state.
+const launchGeneration = privacyState.generation;
 const attribution = Daively.onAttributionChanged(value => {
-  updateAcquisitionUI(value.network);
+  if (privacyState.isCurrentAndAllowed(launchGeneration)) updateAcquisitionUI(value.network);
 });
 
 await Daively.start({
   sdkKey: APP_TRACKHUB_SDK_KEY,
-  googleAdsConsent: {adUserData: 'unknown', adPersonalization: 'unknown'},
-  // Separate destination-specific CMP/policy result. Unknown blocks OpenAI delivery.
-  openAiAdsConsent: {measurement: 'unknown', userData: 'unknown', personalization: 'unknown'},
+  android: {collectAdvertisingId: false},
+  googleAdsConsent: savedGoogleConsent,
+  openAiAdsConsent: savedOpenAiConsent,
+  piplConsent: savedPiplConsent,
   // Optional: environment: {testLabToken: TRACKHUB_TEST_LAB_TOKEN},
   ios: {
     appleAttributionMode: 'active', // passive when another MMP owns Apple CVs
-    googleOnDeviceMeasurement: true, // enable for Google-promoted iOS apps
+    googleOnDeviceMeasurement: allowGoogleOdm,
   },
 }, {
   // Default: capture initial URL before native start; retain one warm-link listener.
@@ -175,6 +279,9 @@ await Daively.start({
   onLinkError: error => reportIntegrationWarning(error.message), // redacted; never log URLs
 });
 
+// Reconcile decisions made while startup was waiting. These are host helpers.
+await privacyState.reconcileLatestChoices();
+privacyState.requireCurrentPermission();
 await Daively.setExternalIdentity('apphud', actualApphudUserId);
 await Daively.trackOnboardingShown({deduplicationId: 'onboarding-v1'});
 await Daively.trackPaywallShown('onboarding_placement');
@@ -197,7 +304,7 @@ Do not gate rendering or navigation on attribution/SDK network results. The
 initial-link preparation wait is bounded to 1000 ms by default (1–5000 ms);
 failure/timeout reports `onLinkError` and proceeds with SDK startup. Late links
 are still forwarded, but they are **not guaranteed to enrich the original
-first-install request**. A real paid-click cold-start test is a release gate.
+first-install request**. Use a test link for cold-start checks.
 
 Concurrent/repeated `start` calls with the same configuration share one native
 initialization. A changed configuration or linking owner is rejected; use the
@@ -215,20 +322,24 @@ comes from the configured Apphud/RevenueCat/S2S/store source.
 
 ## Google Ads and ChatGPT Ads links
 
-Forward URLs exactly as received. Do not decode, lowercase, trim or rebuild
-`oppref`. Configure Android intent filters and iOS URL schemes/Universal Links
-in the host app and wire React Native's native Linking handlers.
+Validate the scheme, host, route and expected parameters before forwarding a
+campaign link. Keep personal details and secrets out of URLs, event parameters
+and logs. If a URL fails these checks, skip measurement. Preserve the original
+value of an allowed click reference. Use manual linking when app-side review
+is required before forwarding. The app supplies `mayMeasureLink` for these checks. Configure platform link handlers in the host.
 
 ```ts
-// Recommended default: start(config) already owns initial + warm Linking.
+// Use automatic Linking only if all incoming URLs are safe and permitted.
 // Do NOT add another startLinking() call in a React useEffect.
 
 // Alternative when navigation already owns Linking:
 // Obtain the original initial URL in your app bootstrap/navigation entry point.
-if (originalInitialUrl) await Daively.handleDeepLink(originalInitialUrl);
+if (originalInitialUrl && mayMeasureLink(originalInitialUrl)) {
+  await Daively.handleDeepLink(originalInitialUrl);
+}
 await Daively.start(config, {linking: 'manual'});
 // In that same navigation owner's warm URL callback, forward each URL once:
-await Daively.handleDeepLink(originalWarmUrl);
+if (mayMeasureLink(originalWarmUrl)) await Daively.handleDeepLink(originalWarmUrl);
 ```
 
 Automatic and manual forwarding are alternative ownership choices. Do not have
@@ -238,9 +349,9 @@ The automatic listener lives for the app bootstrap, not a screen lifetime;
 existing subscription. Removing/recreating it does not replay the initial URL.
 New warm URL events supersede a slower initial-URL lookup, including after timeout.
 
-Forward the raw native URL in AppDelegate/MainActivity **before native SDK
-initialization** if capture must be guaranteed before the JS runtime starts,
-and use a single manual owner rather than forwarding it again in JS. Configure
+For pre-JavaScript capture, check permission and validate the campaign URL
+in AppDelegate or MainActivity before passing it to the native SDK.
+Use one manual owner to avoid duplicate forwarding. Configure
 the host's native URL handlers; the npm package cannot configure your schemes,
 Associated Domains, intent filters or ad destinations. Android Play Install Referrer is captured by the native SDK
 independently of JavaScript Linking. Use the Daively measurement URL as the ad
@@ -259,7 +370,7 @@ a working in-app link. Native OpenAI measurement is click-through, not a
 view-through or probabilistic matching mechanism.
 
 `onDeferredDeepLink` and `resolveDeferredDeepLink()` return an opaque configured
-path or null. iOS 3.1.5 returns null for deferred resolution; it does not perform
+path or null. iOS 3.1.6 returns null for deferred resolution; it does not perform
 probabilistic App Store matching. Android uses the install-referrer capability.
 The host validates the path against its navigation routes before
 opening it. Daively does not automatically navigate or open arbitrary URLs.
@@ -298,19 +409,27 @@ navigation to one handler. An attribution/deferred lookup never blocks app start
 - `setExternalIdentity(provider, null)`: clears that billing provider's binding.
 
 ```ts
-const erasure = Daively.onErasureCompleted(confirmed => {
-  updateErasureStatus(confirmed);
-});
-await Daively.gdprForgetMe();
-// Local measurement stop/erasure request has been dispatched. The server may
-// confirm later after retry; no network wait is required to stop tracking.
+// Host helpers keep a durable pending record and stop app-owned measurement.
+privacyState.blockMeasurement();
+try {
+  await privacyState.markErasurePending();
+} catch {
+  // Local persistence failed. Keep measurement blocked and continue deletion.
+  privacyState.showPendingWarning();
+}
+// A previously installed confirmation listener can request reconciliation.
+// Failure to install or remove a listener must not gate this call.
+try {
+  await Daively.gdprForgetMe();
+} catch {
+  // Keep the pending state. Do not log user data or original errors.
+  privacyState.requestServerReconciliation();
+}
 ```
 
-Erasure removes the wrapper's active URL listener, cancels a pending bootstrap,
-rejects further measurement/link/start calls in this JS process and invokes the native durable
-privacy path even before start. It does not resume tracking on failures. Native
-erasure survives process death; JS callback subscriptions do not. Treat erasure
-confirmation events as process-local notifications, not durable receipts.
+Keep `onErasureCompleted` separate from the URL subscription. A listener
+can disappear on process exit. Reconcile outstanding requests after relaunch
+even when no callback arrived. See [withdrawal and erasure](#withdrawal-and-erasure).
 
 ## Platform setup for the developer and marketer
 
@@ -345,8 +464,10 @@ turn it into a native Download. OpenAI maps native first-open to `app_installed`
 and clicked openings to `app_opened`; Apphud-confirmed trial/subscription/purchase
 mappings are server-side. A purchase CTA is never financial truth.
 
-Before launch, test a **real ad click → correct store/app → first launch →
-signed SDK delivery → provider outbox → Ads reporting**, not only a mock URL.
+Before launch, validate the store route, first launch and signed event delivery
+with a test link and an isolated destination. After launch, review reporting
+from naturally occurring traffic. Never click live ads or manufacture production
+events for verification.
 Also test ordinary no-link launch, timeout/late referrer, duplicate initial and
 warm URL delivery, process restart, unknown/denied consent and erasure. Verify
 Apphud identity before the first billing webhook; do not synthesize a purchase

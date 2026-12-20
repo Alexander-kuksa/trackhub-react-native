@@ -56,6 +56,33 @@ export function createTrackHub(getNative: () => NativePort | null, linking: Link
   let manualLinkingOwner = false;
   let pending = 0;
   let ready = false;
+  let firebaseRevision = 0;
+  let firebaseProvider: StartOptions['getFirebaseAppInstanceId'];
+  let firebaseError: StartOptions['onFirebaseError'];
+  let googleAllowed = false;
+  let piplAllowed = true;
+  let explicitFirebase = false;
+  const piplPermits = (value?: PiplConsent) => !value ||
+    [value.personalInformation, value.crossBorderTransfer, value.adsMeasurement].every(v => v === 'granted');
+  async function refreshFirebase(revision: number): Promise<void> {
+    const current = () => ready && !erased && revision === firebaseRevision
+      && googleAllowed && piplAllowed && !explicitFirebase;
+    if (!current() || !firebaseProvider) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const value = await Promise.race([
+        firebaseProvider(),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error()), 10000); }),
+      ]);
+      if (value == null || !current()) return;
+      if (typeof value !== 'string' || !/^[0-9a-f]{32}$/i.test(value)) throw new TypeError();
+      await invoke('updateFirebaseAppInstanceId', {value});
+    } catch {
+      if (current()) {
+        try { await firebaseError?.(new Error('TrackHub: Firebase app instance ID unavailable')); } catch {}
+      }
+    } finally { if (timer !== undefined) clearTimeout(timer); }
+  }
   function assertMeasuring(): void {
     if (erased) throw Object.assign(new Error('TrackHub: measurement is stopped after an erasure request.'), {code: 'E_TRACKHUB_ERASED'});
   }
@@ -219,6 +246,18 @@ export function createTrackHub(getNative: () => NativePort | null, linking: Link
         return startup.promise;
       }
       if (mode === 'manual' && activeLinking) throw new Error('TrackHub: remove automatic Linking before choosing a manual owner.');
+      const provider = options.getFirebaseAppInstanceId;
+      const errorHandler = options.onFirebaseError;
+      if ((provider !== undefined && typeof provider !== 'function')
+        || (errorHandler !== undefined && typeof errorHandler !== 'function')) {
+        throw new TypeError('TrackHub: invalid Firebase callback');
+      }
+      const revision = ++firebaseRevision;
+      googleAllowed = snapshot.googleAdsConsent?.adUserData === 'granted';
+      piplAllowed = piplPermits(snapshot.piplConsent);
+      explicitFirebase = !!snapshot.firebaseAppInstanceId;
+      firebaseProvider = typeof snapshot.environment === 'object' ? undefined : provider;
+      firebaseError = errorHandler;
       manualLinkingOwner = mode === 'manual';
       const promise = Promise.resolve().then(async () => {
         assertMeasuring();
@@ -235,6 +274,7 @@ export function createTrackHub(getNative: () => NativePort | null, linking: Link
       const guarded = promise.then(() => {
         assertMeasuring();
         ready = true;
+        void refreshFirebase(revision);
       }).catch(error => {
         startup = undefined;
         manualLinkingOwner = false;
@@ -283,10 +323,27 @@ export function createTrackHub(getNative: () => NativePort | null, linking: Link
     async setGoogleClickIds(ids: {gclid?: string; gbraid?: string; wbraid?: string}): Promise<void> {
       await invoke('setGoogleClickIds', ids);
     },
-    async updateGoogleAdsConsent(value: GoogleAdsConsent): Promise<void> {consent(value); await invoke('updateGoogleAdsConsent', value);},
+    async updateGoogleAdsConsent(value: GoogleAdsConsent): Promise<void> {
+      consent(value);
+      const revision = ++firebaseRevision;
+      googleAllowed = value.adUserData === 'granted';
+      await invoke('updateGoogleAdsConsent', value);
+      void refreshFirebase(revision);
+    },
     async updateOpenAiAdsConsent(value: OpenAiAdsConsent): Promise<void> {consent(value); await invoke('updateOpenAiAdsConsent', value);},
-    async updatePiplConsent(value: PiplConsent): Promise<void> {consent(value); await invoke('updatePiplConsent', value);},
-    async updateFirebaseAppInstanceId(value: string): Promise<void> {requireString(value, 'Firebase instance ID'); await invoke('updateFirebaseAppInstanceId', {value});},
+    async updatePiplConsent(value: PiplConsent): Promise<void> {
+      consent(value);
+      const revision = ++firebaseRevision;
+      piplAllowed = piplPermits(value);
+      await invoke('updatePiplConsent', value);
+      void refreshFirebase(revision);
+    },
+    async updateFirebaseAppInstanceId(value: string): Promise<void> {
+      requireString(value, 'Firebase instance ID');
+      firebaseRevision++;
+      explicitFirebase = true;
+      await invoke('updateFirebaseAppInstanceId', {value});
+    },
     async updateCountryCode(value: string): Promise<void> {
       if (!/^[A-Za-z]{2}$/.test(value)) throw new TypeError('TrackHub: invalid country');
       await invoke('updateCountryCode', {value});
@@ -302,6 +359,9 @@ export function createTrackHub(getNative: () => NativePort | null, linking: Link
     async gdprForgetMe(reason = 'user_requested'): Promise<void> {
       requireString(reason, 'erasure reason', 256);
       erased = true;
+      firebaseRevision++;
+      firebaseProvider = undefined;
+      firebaseError = undefined;
       activeLinking?.remove();
       // Resolves after requesting the durable native stop. Server confirmation
       // is separate and can arrive after an offline retry or next launch.
